@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WebGIS USA - Modern Clean</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.6.1/ol.css">
+  <script src="https://cdn.jsdelivr.net/npm/ol@v10.6.1/dist/ol.js"></script>
+  <style>
+    /* CSS MODERN & CLEAN */
+    html, body { margin:0; padding:0; width:100%; height:100%; font-family: 'Inter', sans-serif; color:#1e293b; overflow: hidden; }
+    #map { width:100vw; height:100vh; background:#f8fafc; }
+    
+    .panel { position:absolute; z-index:10; background:rgba(255,255,255,0.9); backdrop-filter: blur(8px); border-radius:12px; box-shadow:0 8px 32px rgba(0,0,0,0.1); border: 1px solid rgba(255,255,255,0.3); }
+    .log { left:16px; bottom:16px; width:350px; max-height:150px; overflow:auto; padding:12px; }
+    .control { right:16px; top:16px; width:280px; padding:20px; }
+    
+    h3 { margin:0 0 10px; font-size:10px; letter-spacing:.1em; color:#64748b; text-transform:uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; }
+    .row { display:flex; align-items:center; gap:10px; margin:8px 0; font-size:13px; cursor: pointer; }
+    .swatch { width:12px; height:12px; border-radius:3px; }
+    
+    .status { color:#6366f1; font-size:11px; font-weight:600; margin-top:10px; }
+    select, button { width:100%; padding:8px; border-radius:6px; border:1px solid #cbd5e1; font-size:13px; margin-top:5px; transition: 0.2s; }
+    button { background:#1e293b; color:white; border:0; cursor:pointer; font-weight: 500; }
+    button:hover { background: #334155; }
+    
+    .entry { font-size:9px; padding:4px 0; border-bottom:1px solid #f1f5f9; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .label { color:white; border-radius:3px; padding:1px 4px; margin-right:5px; font-size:8px; font-weight:bold; }
+    .wfs-tag { background:#0ea5e9; }
+    
+    .ol-popup { position:absolute; background:white; border-radius:8px; padding:12px; min-width:160px; box-shadow:0 10px 20px rgba(0,0,0,0.15); font-size:13px; transform:translate(-50%, -105%); display:none; pointer-events: none; }
+    .popup-title { font-weight: 800; color: #1e293b; border-bottom: 2px solid #f59e0b; margin-bottom: 8px; display: block; }
+  </style>
+</head>
+<body>
+
+  <div id="map"></div>
+
+  <section class="panel log">
+    <h3>Activity Log <span id="btn-clear-log" style="float:right; cursor:pointer; color:red;">Clear</span></h3>
+    <div id="request-log-entries"></div>
+  </section>
+
+  <section class="panel control">
+    <h3>Basemap</h3>
+    <label class="row"><input type="radio" name="basemap" value="osm" checked> OSM Standard</label>
+    <label class="row"><input type="radio" name="basemap" value="none"> Blank Canvas</label>
+
+    <h3 style="margin-top:15px">Layers</h3>
+    <label class="row"><input id="toggle-wms" type="checkbox" checked> <span class="swatch" style="background:#8b5cf6"></span> WMS Layer</label>
+    <label class="row"><input id="toggle-wfs" type="checkbox" checked> <span class="swatch" style="background:#0ea5e9"></span> WFS (Interactive)</label>
+
+    <h3 style="margin-top:15px">Filter Data</h3>
+    <select id="state-filter">
+      <option value="">Semua Negara Bagian</option>
+      <option value="STATE_NAME='California'">California</option>
+      <option value="STATE_NAME='Texas'">Texas</option>
+      <option value="STATE_NAME='New York'">New York</option>
+    </select>
+    <p id="filter-status" class="status">Status: Ready</p>
+    <button id="btn-wfs-extent">Zoom to Data</button>
+  </section>
+
+  <div id="popup" class="ol-popup"></div>
+
+  <script>
+    // CONFIGURATION
+    const CONFIG = {
+      wmsUrl: "https://ahocevar.com/geoserver/wms",
+      wfsUrl: "https://ahocevar.com/geoserver/wfs",
+      layerName: "topp:states"
+    };
+
+    // 1. LAYER INITIALIZATION
+    const baseLayer = new ol.layer.Tile({ source: new ol.source.OSM() });
+
+    const wmsLayer = new ol.layer.Tile({
+      source: new ol.source.TileWMS({
+        url: CONFIG.wmsUrl,
+        params: { 'LAYERS': CONFIG.layerName, 'TILED': true, 'TRANSPARENT': true },
+        serverType: 'geoserver',
+        crossOrigin: 'anonymous'
+      }),
+      opacity: 0.4
+    });
+
+    const wfsSource = new ol.source.Vector({ format: new ol.format.GeoJSON() });
+    const wfsLayer = new ol.layer.Vector({
+      source: wfsSource,
+      style: (f) => new ol.style.Style({
+        stroke: new ol.style.Stroke({ color: '#0ea5e9', width: 1 }),
+        fill: new ol.style.Fill({ color: 'rgba(14, 165, 233, 0.2)' }),
+        text: new ol.style.Text({
+          text: f.get("STATE_ABBR"),
+          font: '10px Inter, sans-serif',
+          fill: new ol.style.Fill({ color: '#0369a1' }),
+          stroke: new ol.style.Stroke({ color: '#fff', width: 2 })
+        })
+      })
+    });
+
+    const highlightLayer = new ol.layer.Vector({
+      source: new ol.source.Vector(),
+      style: new ol.style.Style({
+        stroke: new ol.style.Stroke({ color: '#f59e0b', width: 3 }),
+        fill: new ol.style.Fill({ color: 'rgba(245, 158, 11, 0.3)' })
+      })
+    });
+
+    // 2. MAP SETUP
+    const map = new ol.Map({
+      target: 'map',
+      layers: [baseLayer, wmsLayer, wfsLayer, highlightLayer],
+      view: new ol.View({ center: ol.proj.fromLonLat([-98, 38]), zoom: 4 })
+    });
+
+    const popupOverlay = new ol.Overlay({
+      element: document.getElementById('popup'),
+      positioning: 'bottom-center',
+      stopEvent: false,
+      offset: [0, -10]
+    });
+    map.addOverlay(popupOverlay);
+
+    // 3. FUNCTIONS
+    async function loadWfsData(cql = "") {
+      wfsSource.clear();
+      const filter = cql ? `&CQL_FILTER=${encodeURIComponent(cql)}` : '';
+      const url = `${CONFIG.wfsUrl}?service=WFS&version=1.1.0&request=GetFeature&typeName=${CONFIG.layerName}&outputFormat=application/json&srsName=EPSG:3857${filter}`;
+      
+      addLog('wfs', url);
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        const features = new ol.format.GeoJSON().readFeatures(data);
+        wfsSource.addFeatures(features);
+        document.getElementById('filter-status').textContent = `Loaded ${features.length} features`;
+      } catch (e) {
+        document.getElementById('filter-status').textContent = "Error loading data";
+      }
+    }
+
+    function addLog(type, msg) {
+      const el = document.getElementById("request-log-entries");
+      const item = document.createElement("div");
+      item.className = "entry";
+      item.innerHTML = `<span class="label ${type}-tag">${type.toUpperCase()}</span> ${msg}`;
+      el.prepend(item);
+    }
+
+    // 4. INTERACTION & EVENTS
+    map.on('pointermove', (e) => {
+      if (e.dragging) return;
+      const feature = map.forEachFeatureAtPixel(e.pixel, f => f, { layerFilter: l => l === wfsLayer });
+      
+      highlightLayer.getSource().clear();
+      if (feature) {
+        highlightLayer.getSource().addFeature(feature);
+        map.getTargetElement().style.cursor = 'pointer';
+      } else {
+        map.getTargetElement().style.cursor = '';
+      }
+    });
+
+    map.on('singleclick', (e) => {
+      const feature = map.forEachFeatureAtPixel(e.pixel, f => f, { layerFilter: l => l === wfsLayer });
+      const el = document.getElementById('popup');
+      
+      if (feature) {
+        const p = feature.getProperties();
+        el.innerHTML = `
+          <b class="popup-title">${p.STATE_NAME}</b>
+          Populasi: <b>${Number(p.PERSONS).toLocaleString()}</b><br>
+          Luas: <b>${Number(p.LAND_KM).toLocaleString()} km²</b>
+        `;
+        popupOverlay.setPosition(e.coordinate);
+        el.style.display = 'block';
+      } else {
+        el.style.display = 'none';
+      }
+    });
+
+    // CONTROL LISTENERS
+    document.querySelectorAll('input[name="basemap"]').forEach(r => {
+      r.onchange = (e) => baseLayer.setVisible(e.target.value === 'osm');
+    });
+
+    document.getElementById('toggle-wms').onchange = (e) => wmsLayer.setVisible(e.target.checked);
+    document.getElementById('toggle-wfs').onchange = (e) => wfsLayer.setVisible(e.target.checked);
+    document.getElementById('state-filter').onchange = (e) => loadWfsData(e.target.value);
+    document.getElementById('btn-clear-log').onclick = () => document.getElementById("request-log-entries").innerHTML = "";
+    document.getElementById('btn-wfs-extent').onclick = () => {
+      const ext = wfsSource.getExtent();
+      if (ext[0] !== Infinity) map.getView().fit(ext, { duration: 1000, padding: [50,50,50,50] });
+    };
+
+    // INIT
+    loadWfsData();
+  </script>
+</body>
+</html>
